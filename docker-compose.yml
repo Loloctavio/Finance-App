@@ -1,0 +1,43 @@
+volumes:
+  dbdata: {}
+
+services:
+  api:
+    build:
+      context: .
+      target: runtime
+    container_name: finanzas-api
+    environment:
+      # Change this in a .env file or here
+      API_TOKEN: ${API_TOKEN}
+      DATABASE_URL: ${DATABASE_URL}
+    volumes:
+      - dbdata:/app/data
+    ports:
+      - "5001:5000"
+    command: >
+      bash -lc "uv run waitress-serve --listen=0.0.0.0:5000 api.main:app"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  ui:
+    build:
+      context: .
+      target: runtime
+    container_name: finanzas-ui
+    environment:
+      # IMPORTANT: UI must call the API by service name inside the network
+      API_BASE_URL: http://api:5000
+      API_TOKEN: ${API_TOKEN}
+    ports:
+      - "8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    command: >
+      bash -lc "uv run streamlit run ui/Home.py
+                --server.address=0.0.0.0
+                --server.port=8501"
