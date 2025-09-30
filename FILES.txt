@@ -1,0 +1,36 @@
+.
+├── .dockerignore
+├── .env
+├── .env.example
+├── .gitignore
+├── .python-version
+├── Dockerfile
+├── FILES.txt
+├── README.md
+├── api
+│   └── main.py
+├── app
+│   ├── __init__.py
+│   ├── card_logic.py
+│   ├── config.py
+│   ├── db.py
+│   ├── models.py
+│   └── seed.py
+├── docker-compose.yml
+├── finanzas.db
+├── pyproject.toml
+├── ui
+│   ├── Home.py
+│   ├── __init__.py
+│   ├── pages
+│   │   ├── Agregar_movimientos.py
+│   │   ├── Catalogos.py
+│   │   ├── Movimientos.py
+│   │   ├── Objetivos.py
+│   │   ├── Reportes.py
+│   │   ├── Tarjetas.py
+│   │   └── Transferencias.py
+│   └── utils.py
+└── uv.lock
+
+5 directories, 29 files

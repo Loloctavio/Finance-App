@@ -5,7 +5,6 @@ from utils import api_get, api_post, api_delete
 
 st.title("💳 Tarjetas de crédito")
 
-# ---- Lista y alta de tarjetas ----
 cards = api_get("/cards")
 if not cards:
     st.info("No tienes tarjetas. Crea una:")
@@ -27,11 +26,9 @@ with st.expander("➕ Agregar tarjeta"):
         st.success("Tarjeta creada ✅")
 
 if cards:
-    # selección
     idx = st.selectbox("Selecciona tarjeta", options=[f"#{c['id']} {c['name']} ({c.get('bank','')})" for c in cards])
     current_id = int(idx.split()[0][1:])
 
-    # resumen
     summary = api_get(f"/cards/{current_id}/summary")
     c1, c2, c3 = st.columns(3)
     c1.metric("Saldo total", f"${summary['balance']:,.2f}")
@@ -42,7 +39,6 @@ if cards:
         st.subheader("Próximos vencimientos")
         st.dataframe(pd.DataFrame(summary["upcoming"]))
 
-    # ---- nueva compra ----
     with st.expander("🛒 Registrar compra"):
         with st.form("new_charge"):
             d1, d2 = st.columns(2)
@@ -65,7 +61,6 @@ if cards:
             st.rerun()
 
 
-    # ---- registrar pago ----
     with st.expander("💸 Registrar pago"):
         with st.form("new_payment"):
             pd1, pd2 = st.columns(2)

@@ -6,7 +6,6 @@ load_dotenv()
 
 API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:5000")
 API_TOKEN = os.getenv("API_TOKEN")
-# API_TOKEN = "lolo_tongo"
 HEADERS = {"Authorization": f"Bearer {API_TOKEN}"}
 
 def api_get(path, params=None):

@@ -5,7 +5,6 @@ from utils import api_get, api_post, api_delete
 
 st.title("⚙️ Catálogos")
 
-# ----------------- Categorías -----------------
 st.header("Categorías (Income / Expense)")
 with st.expander("➕ Agregar categoría", expanded=False):
     with st.form("new_category"):
@@ -46,7 +45,6 @@ else:
 
 st.divider()
 
-# ----------------- Cuentas -----------------
 st.header("Cuentas (tipo libre)")
 with st.expander("➕ Agregar cuenta", expanded=False):
     with st.form("new_account"):

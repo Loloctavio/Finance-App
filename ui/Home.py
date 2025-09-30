@@ -119,4 +119,15 @@ else:
             if summary.get("upcoming"):
                 st.caption(f"Siguientes {len(summary['upcoming'])} vencimientos listados en **Tarjetas de crédito**.")
 
+st.subheader("🎯 Objectivos")
 
+goals = api_get("/goals")
+
+if not goals:
+    st.info("Aún no hay objetivos.")
+else:
+    for g in goals:
+        with st.container(border=True):
+            st.markdown(f"**{g['name']}** — meta ${g['target_amount']:,.2f}" +
+                        (f" — vence {g['due_date']}" if g.get("due_date") else ""))
+            st.progress(int(g["progress"]*100), text=f"${g['current_amount']:,.2f} / ${g['target_amount']:,.2f}")

@@ -4,7 +4,7 @@ from functools import wraps
 from sqlalchemy import func
 from sqlmodel import Session, select, delete
 from app.db import engine, init_db
-from app.models import Account, Category, Transaction, CreditCard, CardCharge, InstallmentLine, CardPayment
+from app.models import Account, Category, Transaction, CreditCard, CardCharge, InstallmentLine, CardPayment, Transfer, Goal
 from app.card_logic import generate_schedule
 from app.config import API_TOKEN
 from datetime import date
@@ -22,11 +22,20 @@ def require_token(f):
         return f(*args, **kwargs)
     return wrapper
 
+    
+def ensure_category(session: Session, kind: str, name: str) -> int:
+    """Crea o devuelve la categoría (kind: 'income'|'expense')."""
+    cat = session.exec(select(Category).where(Category.kind == kind, Category.name == name)).first()
+    if not cat:
+        cat = Category(kind=kind, name=name)
+        session.add(cat); session.commit(); session.refresh(cat)
+    return cat.id
+
+
 @app.get("/health")
 def health():
     return {"ok": True}
 
-# ----- Cards -----
 @app.get("/cards")
 @require_token
 def list_cards():
@@ -34,7 +43,6 @@ def list_cards():
         rows = s.exec(select(CreditCard)).all()
         return [r.model_dump() for r in rows]
 
-# ------- Accounts -------
 @app.get("/accounts")
 @require_token
 def list_accounts():
@@ -47,7 +55,7 @@ def list_accounts():
 def create_account():
     data = request.get_json() or {}
     name = (data.get("name") or "").strip()
-    acc_type = (data.get("type") or "cash").strip()  # libre: cash|bank|credit|wallet...
+    acc_type = (data.get("type") or "cash").strip()
     if not name:
         return {"detail": "name es requerido"}, 400
 
@@ -77,8 +85,6 @@ def delete_account(acc_id: int):
         s.delete(acc); s.commit()
         return "", 204
 
-
-# ------- Categories -------
 @app.get("/categories")
 @require_token
 def list_categories():
@@ -123,8 +129,6 @@ def delete_category(cat_id: int):
         return "", 204
 
 
-
-# ------- Transactions -------
 @app.get("/transactions")
 @require_token
 def list_transactions():
@@ -196,7 +200,6 @@ def create_card():
         s.add(card); s.commit(); s.refresh(card)
         return card.model_dump(), 201
 
-# ----- Compras -----
 @app.post("/cards/<int:card_id>/charges")
 @require_token
 def create_charge(card_id: int):
@@ -222,7 +225,6 @@ def create_charge(card_id: int):
         s.commit()
         return {"charge": ch.model_dump()}, 201
 
-# ----- Pagos -----
 @app.post("/cards/<int:card_id>/payments")
 @require_token
 def add_payment(card_id: int):
@@ -363,6 +365,197 @@ def delete_card(card_id: int):
 
         s.delete(card)
         s.commit()
+        return "", 204
+
+@app.post("/transfers")
+@require_token
+def create_transfer():
+    """
+    Crea una transferencia: genera 2 transacciones (debit/credit) y un registro Transfer.
+    Body:
+      {date, from_account_id, to_account_id, amount, description?}
+    """
+    data = request.get_json() or {}
+    d = date.fromisoformat(data["date"])
+    from_id = int(data["from_account_id"])
+    to_id   = int(data["to_account_id"])
+    amount  = float(data["amount"])
+    desc    = (data.get("description") or "").strip()
+
+    if amount <= 0 or from_id == to_id:
+        return {"detail": "Monto > 0 y cuentas distintas"}, 400
+
+    with Session(engine) as s:
+        if not s.get(Account, from_id) or not s.get(Account, to_id):
+            return {"detail": "Cuenta inexistente"}, 404
+
+        # categorías por defecto
+        cat_out = ensure_category(s, "expense", "Transfer Out")
+        cat_in  = ensure_category(s, "income",  "Transfer In")
+
+        # 1) registrar transacciones
+        tx_out = Transaction(date=d, amount=-amount, description=f"[TR] {desc}",
+                             account_id=from_id, category_id=cat_out)
+        tx_in  = Transaction(date=d, amount= amount, description=f"[TR] {desc}",
+                             account_id=to_id,   category_id=cat_in)
+        s.add(tx_out); s.add(tx_in); s.commit(); s.refresh(tx_out); s.refresh(tx_in)
+
+        # 2) registrar transferencia
+        tr = Transfer(date=d, from_account_id=from_id, to_account_id=to_id,
+                      amount=amount, description=desc,
+                      from_tx_id=tx_out.id, to_tx_id=tx_in.id)
+        s.add(tr); s.commit(); s.refresh(tr)
+
+        return {"transfer": tr.model_dump(), "from_tx_id": tx_out.id, "to_tx_id": tx_in.id}, 201
+
+@app.get("/transfers")
+@require_token
+def list_transfers():
+    limit = int(request.args.get("limit", 50))
+    with Session(engine) as s:
+        trs = s.exec(select(Transfer).order_by(Transfer.id.desc()).limit(limit)).all()
+        # resolver nombres de cuenta
+        accs = {a.id: a for a in s.exec(select(Account)).all()}
+        out = []
+        for t in trs:
+            it = t.model_dump()
+            it["from_account_name"] = accs.get(t.from_account_id).name if accs.get(t.from_account_id) else str(t.from_account_id)
+            it["to_account_name"]   = accs.get(t.to_account_id).name   if accs.get(t.to_account_id)   else str(t.to_account_id)
+            out.append(it)
+        return out
+
+@app.delete("/transfers/<int:tr_id>")
+@require_token
+def delete_transfer(tr_id: int):
+    with Session(engine) as s:
+        tr = s.get(Transfer, tr_id)
+        if not tr:
+            return {"detail": "Transfer not found"}, 404
+        # borra transacciones asociadas si existen
+        if tr.from_tx_id:
+            tx = s.get(Transaction, tr.from_tx_id)
+            if tx: s.delete(tx)
+        if tr.to_tx_id:
+            tx = s.get(Transaction, tr.to_tx_id)
+            if tx: s.delete(tx)
+        s.delete(tr); s.commit()
+        return "", 204
+
+@app.post("/goals")
+@require_token
+def create_goal():
+    """
+    Crea un goal y su cuenta asociada 'Goal: <name>' (type='goal')
+    Body: {name, target_amount, description?, due_date?}
+    """
+    d = request.get_json() or {}
+    name = (d.get("name") or "").strip()
+    target = float(d.get("target_amount", 0))
+    if not name or target <= 0:
+        return {"detail": "name y target_amount > 0 son requeridos"}, 400
+
+    with Session(engine) as s:
+        acc = Account(name=f"Goal: {name}", type="goal")
+        s.add(acc); s.commit(); s.refresh(acc)
+
+        goal = Goal(name=name, target_amount=target,
+                    description=d.get("description",""),
+                    due_date=date.fromisoformat(d["due_date"]) if d.get("due_date") else None,
+                    account_id=acc.id)
+        s.add(goal); s.commit(); s.refresh(goal)
+        return goal.model_dump(), 201
+
+@app.get("/goals")
+@require_token
+def list_goals():
+    with Session(engine) as s:
+        goals = s.exec(select(Goal).where(Goal.active == True)).all()
+        txs = s.exec(select(Transaction)).all()
+        by_acc = {}
+        for t in txs:
+            by_acc[t.account_id] = by_acc.get(t.account_id, 0.0) + float(t.amount)
+        out = []
+        for g in goals:
+            current = round(by_acc.get(g.account_id, 0.0), 2)
+            progress = min(max(current / g.target_amount, 0.0), 1.0) if g.target_amount else 0.0
+            item = g.model_dump()
+            item.update({"current_amount": current, "progress": progress})
+            out.append(item)
+        return out
+
+@app.post("/goals/<int:goal_id>/contribute")
+@require_token
+def contribute_goal(goal_id: int):
+    """
+    Mueve dinero desde una cuenta a la cuenta del goal (usa transferencias).
+    Body: {date, from_account_id, amount, description?}
+    """
+    d = request.get_json() or {}
+    with Session(engine) as s:
+        goal = s.get(Goal, goal_id)
+        if not goal or not goal.active:
+            return {"detail": "Goal not found"}, 404
+    # Reutiliza la lógica de /transfers
+    payload = {
+        "date": d["date"],
+        "from_account_id": int(d["from_account_id"]),
+        "to_account_id": int(goal.account_id),
+        "amount": float(d["amount"]),
+        "description": f"Goal {goal_id}: {d.get('description','')}"
+    }
+    # llama internamente la función create_transfer
+    with app.test_request_context(json=payload):
+        resp = create_transfer()
+        # marca goal_id en la transferencia recién creada
+    with Session(engine) as s:
+        tr_id = resp[0]["transfer"]["id"] if isinstance(resp, tuple) else resp["transfer"]["id"]
+        tr = s.get(Transfer, tr_id); tr.goal_id = goal_id; s.add(tr); s.commit()
+    return resp
+
+@app.post("/goals/<int:goal_id>/withdraw")
+@require_token
+def withdraw_goal(goal_id: int):
+    """
+    Mueve dinero desde la cuenta del goal a otra cuenta.
+    Body: {date, to_account_id, amount, description?}
+    """
+    d = request.get_json() or {}
+    with Session(engine) as s:
+        goal = s.get(Goal, goal_id)
+        if not goal or not goal.active:
+            return {"detail": "Goal not found"}, 404
+    payload = {
+        "date": d["date"],
+        "from_account_id": int(goal.account_id),
+        "to_account_id": int(d["to_account_id"]),
+        "amount": float(d["amount"]),
+        "description": f"Goal {goal_id}: {d.get('description','')}"
+    }
+    with app.test_request_context(json=payload):
+        resp = create_transfer()
+        with Session(engine) as s:
+            tr_id = resp[0]["transfer"]["id"] if isinstance(resp, tuple) else resp["transfer"]["id"]
+            tr = s.get(Transfer, tr_id); tr.goal_id = goal_id; s.add(tr); s.commit()
+    return resp
+
+@app.delete("/goals/<int:goal_id>")
+@require_token
+def delete_goal(goal_id: int):
+    """
+    Elimina goal si su cuenta está en cero (o 'force=1' para forzar).
+    """
+    force = request.args.get("force") == "1"
+    with Session(engine) as s:
+        g = s.get(Goal, goal_id)
+        if not g:
+            return {"detail": "Goal not found"}, 404
+        # saldo de la cuenta del goal
+        bal = sum(t.amount for t in s.exec(select(Transaction).where(Transaction.account_id == g.account_id)).all())
+        if not force and round(bal, 2) != 0.0:
+            return {"detail": f"No se puede borrar: saldo {bal:.2f} en la cuenta del goal. Usa ?force=1 si realmente quieres."}, 409
+        # opcional: marca inactivo y conserva historial
+        g.active = False
+        s.add(g); s.commit()
         return "", 204
 
 
